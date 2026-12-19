@@ -800,10 +800,18 @@ class Store:
             if location_priority == "edge_first" else "NULL"
         )
         if result_levels:
-            joins = joins.replace("r.id=n.latest_id", """r.id=(SELECT sample.id FROM results sample
+            # Match the TCP/UDP buckets in relay_capabilities before selecting the latest result.
+            # Service rankings still use their own service measurements.
+            transport = ""
+            if "full" in result_levels and filters.get("relay_mode"):
+                transport = """AND CASE json_extract(sample.data,'$.target.relay_mode')
+                                    WHEN 'tcp' THEN 1 ELSE 0 END = ?"""
+                params.insert(0, int(filters["relay_mode"] == "tcp"))
+            joins = joins.replace("r.id=n.latest_id", f"""r.id=(SELECT sample.id FROM results sample
                 JOIN tasks task ON task.id=sample.task_id
                 WHERE sample.node_id=n.id AND sample.level IN (SELECT value FROM json_each(?)) AND task.state='completed'
                 AND (sample.level<>'quick' OR n.protocol='stun') AND (? IS NULL OR sample.task_id=?)
+                {transport}
                 ORDER BY sample.id DESC LIMIT 1)""")
             params[:0] = [canonical_json(result_levels), result_task, result_task]
         base = f"{joins} WHERE {where}"

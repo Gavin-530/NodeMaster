@@ -515,3 +515,37 @@ def test_filtered_and_scheduled_removals_survive_file_changes(tmp_path, monkeypa
         wait_for_task(client, started['task_id'])
         assert Counter(seen) == Counter({'192.0.2.1': 1, '192.0.2.4': 1, '192.0.2.5': 1})
         assert '192.0.2.2' not in {row['host'] for row in client.get('/api/nodes').json()['items']}
+
+
+def test_turn_ranking_uses_selected_transport_for_metrics_and_export(tmp_path):
+    async def probe(node, settings, level):
+        return example_result(node, delay, status) | {
+            'level': level, 'scope': 'turn:' + mode,
+            'data': {'target': {'relay_mode': mode}, 'samples': []}}
+
+    with TestClient(create_app(tmp_path, probe=probe)) as client:
+        client.post('/api/import', json={'content': 'turn://192.0.2.1:3478'}).raise_for_status()
+
+        def suggest(**filters):
+            params = {'group': 'turn', 'mode': 'stability', **filters}
+            return client.get('/api/suggestions', params=params).raise_for_status().json()['items']
+
+        def run():
+            task = client.post('/api/tasks', json={'group': 'turn_relay'}).raise_for_status().json()
+            assert wait_for_task(client, task['task_id'])['state'] == 'completed'
+
+        mode, delay, status = 'tcp', 20, 'passed'
+        run()
+        mode, delay = 'stun', 180
+        run()
+        assert suggest()[0]['latency'] == 180
+        assert suggest(relay_mode='tcp')[0]['latency'] == 20
+        assert suggest(relay_mode='udp', max_latency=50) == []
+        query = {'group': 'turn', 'mode': 'latency', 'filters': {'relay_mode': 'tcp', 'max_latency': 50}}
+        body = {'format': 'txt', 'suffix': '$latency_ms ms', 'recommendation': query}
+        assert client.post('/api/export', json=body).raise_for_status().text.endswith('#20 ms\n')
+
+        mode, delay, status = 'tcp', 0, 'failed'
+        run()
+        assert suggest(relay_mode='tcp') == []
+        assert suggest(relay_mode='stun')[0]['latency'] == 180
